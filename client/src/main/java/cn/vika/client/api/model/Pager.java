@@ -23,6 +23,7 @@
 package cn.vika.client.api.model;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +59,10 @@ public class Pager<T> implements Iterator<List<T>> {
 
     private Stream<T> pagerStream = null;
 
-    private ApiQueryParam queryParam;
+    // all() and stream() rewind the iterator without changing the cached page.
+    private int cachedPage;
+
+    private final Map<String, String> queryParams;
 
     private AbstractApi api;
 
@@ -67,55 +71,47 @@ public class Pager<T> implements Iterator<List<T>> {
     private JavaType javaType;
 
     public Pager(AbstractApi api, String url, int itemsPerPage, Class<T> type) throws ApiException {
-        javaType = JacksonConverter.getCollectionJavaType(type);
-
-        this.api = api;
-        this.url = url;
-
-        if (itemsPerPage < 1) {
-            itemsPerPage = api.getDefaultPerPage();
-        }
-
-        this.queryParam = new ApiQueryParam(1, itemsPerPage);
-        Map<String, String> uriVariables = this.queryParam.toMap();
-        GenericTypeReference<HttpResult<PagerInfo<T>>> reference = new GenericTypeReference<HttpResult<PagerInfo<T>>>() {};
-        String uri = url + MapUtil.extractKeyToVariables(uriVariables);
-        HttpResult<PagerInfo<T>> result = api.getDefaultHttpClient().get(uri, new HttpHeader(), reference, uriVariables);
-        if (result.getData().getRecords() != null) {
-            this.currentItems = JacksonConverter.toGenericBean(result.getData().getRecords(), javaType);
-            if (this.currentItems == null) {
-                throw new ApiException("Invalid response from server");
-            }
-        }
-        else {
-            this.currentItems.clear();
-        }
-        this.itemsPerPage = result.getData().getPageSize();
-        this.totalItems = result.getData().getTotal();
-        this.totalPages = this.totalItems == 0 ? 1 : ((this.totalItems - 1) / this.itemsPerPage + 1);
+        this(api, url, new ApiQueryParam(1, itemsPerPage < 1 ? api.getDefaultPerPage() : itemsPerPage), type);
     }
 
     public Pager(AbstractApi api, String url, ApiQueryParam queryParam, Class<T> type) throws ApiException {
         this.api = api;
         this.url = url;
-        this.queryParam = queryParam;
         javaType = JacksonConverter.getCollectionJavaType(type);
-        GenericTypeReference<HttpResult<PagerInfo<T>>> reference = new GenericTypeReference<HttpResult<PagerInfo<T>>>() {};
-        Map<String, String> uriVariables = this.queryParam.toMap();
-        String uri = url + MapUtil.extractKeyToVariables(uriVariables);
-        HttpResult<PagerInfo<T>> result = api.getDefaultHttpClient().get(uri, new HttpHeader(), reference, uriVariables);
-        if (result.getData().getRecords() != null) {
-            this.currentItems = JacksonConverter.toGenericBean(result.getData().getRecords(), javaType);
-            if (this.currentItems == null) {
-                throw new ApiException("Invalid response from server");
+
+        ApiQueryParam params = new ApiQueryParam(queryParam);
+        List<String> pages = params.remove(Constants.PAGE_NUM);
+        int start = 1;
+        if (pages != null && !pages.isEmpty()) {
+            try {
+                start = Math.max(1, Integer.parseInt(pages.get(pages.size() - 1)));
+            }
+            catch (NumberFormatException e) {
+                throw new IllegalArgumentException("pageNum must be an integer", e);
             }
         }
-        else {
-            this.currentItems.clear();
-        }
-        this.itemsPerPage = result.getData().getPageSize();
-        this.totalItems = result.getData().getTotal();
+        this.queryParams = params.toMap();
+        PagerInfo<T> data = loadPage(start);
+        this.itemsPerPage = data.getPageSize();
+        this.totalItems = data.getTotal();
         this.totalPages = this.totalItems == 0 ? 1 : ((this.totalItems - 1) / this.itemsPerPage + 1);
+    }
+
+    private PagerInfo<T> loadPage(int pageNumber) {
+        Map<String, String> uriVariables = new HashMap<>(queryParams);
+        uriVariables.put(Constants.PAGE_NUM, Integer.toString(pageNumber));
+        GenericTypeReference<HttpResult<PagerInfo<T>>> reference = new GenericTypeReference<HttpResult<PagerInfo<T>>>() {};
+        String uri = url + MapUtil.extractKeyToVariables(uriVariables);
+        HttpResult<PagerInfo<T>> result = api.getDefaultHttpClient().get(uri, new HttpHeader(), reference, uriVariables);
+        PagerInfo<T> data = result.getData();
+        List<T> items = data.getRecords() == null ? new ArrayList<>()
+                : JacksonConverter.toGenericBean(data.getRecords(), javaType);
+        if (items == null) {
+            throw new ApiException("Invalid response from server");
+        }
+        this.currentItems = items;
+        this.cachedPage = pageNumber;
+        return data;
     }
 
     public int getCurrentPage() {
@@ -165,31 +161,14 @@ public class Pager<T> implements Iterator<List<T>> {
             throw new NoSuchElementException();
         }
 
-        if (this.currentPage == 0 && pageNumber == 1) {
-            this.currentPage = 1;
-            return this.currentItems;
-        }
-
-        if (this.currentPage == pageNumber) {
-            return this.currentItems;
-        }
-
-        queryParam.withParam(Constants.PAGE_NUM, Integer.toString(pageNumber));
-        Map<String, String> uriVariables = queryParam.toMap();
-        GenericTypeReference<HttpResult<PagerInfo<T>>> reference = new GenericTypeReference<HttpResult<PagerInfo<T>>>() {};
-        try {
-            Thread.sleep(100);
-        }
-        catch (InterruptedException e) {
-            // do Nothing
-        }
-        String uri = url + MapUtil.extractKeyToVariables(uriVariables);
-        HttpResult<PagerInfo<T>> result = api.getDefaultHttpClient().get(uri, new HttpHeader(), reference, uriVariables);
-        if (result.getData().getRecords() != null) {
-            this.currentItems = JacksonConverter.toGenericBean(result.getData().getRecords(), javaType);
-        }
-        else {
-            this.currentItems.clear();
+        if (this.cachedPage != pageNumber) {
+            try {
+                Thread.sleep(100);
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            loadPage(pageNumber);
         }
         this.currentPage = pageNumber;
         return this.currentItems;
