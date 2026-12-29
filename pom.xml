@@ -38,12 +38,12 @@
         <version-maven-plugin.version>2.8.1</version-maven-plugin.version>
 
         <!--Dependency Version-->
-        <jackson.version>2.12.1</jackson.version>
+        <jackson.version>2.21.10</jackson.version>
         <slf4j-api.version>1.7.30</slf4j-api.version>
         <logback.version>1.2.3</logback.version>
         <log4j.version>2.13.3</log4j.version>
         <httpclient.version>4.5.13</httpclient.version>
-        <okhttp.version>3.14.9</okhttp.version>
+        <okhttp.version>4.12.0</okhttp.version>
         <jmimemagic.version>0.1.5</jmimemagic.version>
         <assertj.version>3.19.0</assertj.version>
         <junit.version>5.7.0</junit.version>
