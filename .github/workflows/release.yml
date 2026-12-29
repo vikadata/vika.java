@@ -1,0 +1,87 @@
+name: Java SDK release
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .version
+      - pom.xml
+  push:
+    branches: [master]
+    paths: [.version]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+      # Other SDK integration tests require a live datasheet.
+      - name: Verify pagination and build the SDK
+        run: |
+          bash mvnw -B -Dmaven.test.skip=false -Dtest=PagerTest,ApiQueryParamTest \
+            -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean verify
+          for suite in PagerTest ApiQueryParamTest; do
+            grep -Eq "^Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0" \
+              "client/target/surefire-reports/cn.vika.client.api.model.$suite.txt"
+          done
+      - name: Collect packages and checksums
+        id: package
+        run: |
+          version=$(cat .version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir dist
+          for module in client core; do
+            artifact="vika-$module-$version"
+            cp "$module/target/$artifact"{,-sources,-javadoc}.jar dist/
+            cp "$module/.flattened-pom.xml" "dist/$artifact.pom"
+          done
+          cp .flattened-pom.xml "dist/vika-sdk-java-parent-$version.pom"
+          cd dist
+          sha256sum *.jar *.pom > SHA256SUMS
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vika-java-sdk
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.repository == 'vikadata/vika.java' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vika-java-sdk
+          path: dist
+      - name: Publish a GitHub Release at the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          tag="v$VERSION"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "::error::Tag $tag already exists. Check its release before retrying."
+            exit 1
+          fi
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$tag" --generate-notes \
+            --notes "Download both vika-client and vika-core from the assets below. This workflow does not publish to Maven Central."
