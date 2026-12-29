@@ -6,6 +6,8 @@ on:
       - .github/workflows/release.yml
       - .version
       - pom.xml
+      - client/**
+      - core/**
   push:
     branches: [master]
     paths: [.version]
@@ -29,13 +31,19 @@ jobs:
           java-version: '8'
           cache: maven
       # Other SDK integration tests require a live datasheet.
-      - name: Verify pagination and build the SDK
+      - name: Run offline SDK tests and build both modules
         run: |
-          bash mvnw -B -Dmaven.test.skip=false -Dtest=PagerTest,ApiQueryParamTest \
+          suites=(IoUtilTest HttpStatusTest JacksonTest HttpHeaderTest MapUtilTest
+                  PagerTest ApiQueryParamTest RecordHttpTest)
+          tests=$(IFS=,; echo "${suites[*]}")
+          bash mvnw -B -Dmaven.test.skip=false -Dtest="$tests" \
             -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean verify
-          for suite in PagerTest ApiQueryParamTest; do
+          shopt -s nullglob
+          for suite in "${suites[@]}"; do
+            reports=({core,client}/target/surefire-reports/*."$suite".txt)
+            test "${#reports[@]}" -eq 1
             grep -Eq "^Tests run: [1-9][0-9]*, Failures: 0, Errors: 0, Skipped: 0" \
-              "client/target/surefire-reports/cn.vika.client.api.model.$suite.txt"
+              "${reports[0]}"
           done
       - name: Collect packages and checksums
         id: package
@@ -84,4 +92,4 @@ jobs:
           fi
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "$tag" --generate-notes \
-            --notes "Download both vika-client and vika-core from the assets below. This workflow does not publish to Maven Central."
+            --notes "For manual installation, use both vika-client and vika-core at $VERSION. The JARs do not bundle dependencies. Resolve the attached POMs with a dependency manager, including OkHttp, Okio, the Kotlin standard library and Jackson. This GitHub Release does not publish to Maven Central."
